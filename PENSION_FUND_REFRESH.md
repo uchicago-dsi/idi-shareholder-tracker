@@ -7,22 +7,24 @@ mechanics.
 
 Three independent pieces of work, each replacing only its own `source` rows:
 
-| Piece | Input | Section | Status (2026-11-10) |
+| Piece | Input | Section | Status (as of 2026-11-16) |
 |---|---|---|---|
 | NBIM | CSV downloaded from nbim.no | § 5 | **Loaded to prod 2026-11-10** (2026-06-30 snapshot, 7,077 rows) |
 | Pension workbook | Google Sheet → `.xlsx` | §§ 2–4, 6 | **Loaded to prod 2026-11-10** (27,114 rows, 15 funds) |
 | SEC-side relabel (PGGM, APG ×2) | one `UPDATE` in prod | § 6a | **Done 2026-11-10** (§ 8.2) |
-| BPL ownership-field correction | one `UPDATE` in prod | § 6a | **Parked** (decision 2026-11-10, commit d3e16ce): not partner-requested; prod BPL values unchanged. Raise with the PKA question. |
-| Downloads page release | `export_release.py` → R2 → `downloads.ts` | § 8.6 | Export built and validated 2026-11-10; R2 upload + PR merge pending |
-| About page | `web/app/about/page.tsx` | § 6b / § 8.7 | Edited on the branch; PR merge pending |
+| BPL ownership-field correction | one `UPDATE` in prod | § 6a | **Parked** (decision 2026-11-10): not partner-requested; prod BPL values unchanged. Raise with the PKA question. |
+| Downloads page release | `export_release.py` → R2 → `downloads.ts` | § 8.6 | Export built and validated 2026-11-10; `downloads.ts` entry merged in PR #20 |
+| About page | `web/app/about/page.tsx` | § 6b / § 8.7 | Merged in PR #20 |
 
-**§ 8 is the ordered prod run sheet. § 8.0–8.5 were executed on 2026-11-10 and
-the § 8.5 table matched exactly: 21 sources, 1,980,171 rows.**
+**§ 8 is the executed record of the 2026-11-10 run, not a template.** It was
+worked top to bottom on 2026-11-10 and the § 8.5 table matched exactly: 21
+sources, 1,980,171 rows. For the next refresh follow § 5c (NBIM) and § 6d
+(workbook), which use the staging-table load.
 
 Everything below reflects the sheet as re-downloaded on 2026-11-10 and the code
-on branch `issue-17-data-refresh`. Pending re-scrapes from the data team:
-Sampension (frozen on its 2025-08-31 rows) and AP4 (loaded without market
-values); each is a single-source reload when the corrected tab arrives.
+merged to `main` in PR #20. Pending re-scrapes from the data team: Sampension
+(frozen on its 2025-08-31 rows) and AP4 (loaded without market values); each is
+a single-source reload (§ 6d step 5) when the corrected tab arrives.
 
 ---
 
@@ -30,47 +32,51 @@ values); each is a single-source reload when the corrected tab arrives.
 
 - Pension rows live in the same `investment` table as SEC rows, distinguished by
   `source` (one string per fund, e.g. `PENSIOENFONDS ZORG EN WELZIJN`,
-  `NORGES BANK`). The website treats all rows identically. Prod holds 17
-  pension/NBIM sources, 40,348 rows, all loaded 2025-12-18 (`last_accessed_date`).
-- Input is a single Excel workbook. `_process_pension_funds` in `manual/main.py`
-  concatenates every tab, drops rows with no `Shareholder - Name`, and then keys
-  **four hardcoded dicts off the tab names** (`Copy of AMF`, `Copy of ap2
-  foreignequity`, …) to assign the `source` string, abbreviation, investor
-  country, and disclosure URL. `investor_name` is taken from the sheet's
-  `Shareholder - Name` cell, uppercased.
-- Hardcoded cleaning in that function, all keyed on the *old* tab names or old
-  data quirks: three excluded issuer strings, a `CORPORATE BOND` type filter, an
-  `excluded_sources` list (Detailhandel, PMT, Rail & OV — "not properly
-  verified"), per-tab space/dot stripping of amounts, a `FUND EQ` → `Equity
-  Fund` type rule, an AP3 private-equity tab rule, and a Dutch→English country
-  name map.
+  `NORGES BANK`). The website treats all rows identically. Since the
+  2026-11-10 refresh prod holds 20 pension/NBIM sources, 47,491 rows (§ 8.5).
+  `last_accessed_date` is the transform date (2026-11-10) for the 16 sources
+  loaded that day and 2025-12-18 for the four "keep" funds (§ 6a).
+- `manual/main.py` has three independent branches, selected by a mutually
+  exclusive mode flag: `--sec-only` (the 13F export from prod, REFRESH.md),
+  `--nbim-only --nbim-report-date YYYY-MM-DD` (a CSV downloaded from nbim.no,
+  § 5) and `--pension-only --pension-file <xlsx>` (the workbook, § 6). With no
+  flag all three run and every input file plus both arguments are required;
+  there is no reason to do that for a routine refresh. Each branch emits only
+  its own `source` rows, so each load replaces only those.
+- Input for the pension branch is a single Excel workbook (§ 2).
+  `_process_pension_funds` reads every tab except `SOURCES` and looks each tab
+  name up in the module-level **fund metadata map** `PENSION_FUND_TABS`
+  (§ 4.1), which supplies the `source` string, abbreviation, `investor_name`,
+  investor country and per-fund defaults (currency, multiplier). A tab name
+  missing from the map fails the run rather than producing null sources. The
+  disclosure URL comes from each row's `Data Source URL` column, so a blank
+  cell fails the tab. Parsing rules (number formats, dates, ISIN cleaning,
+  multiplier spellings, duplicate and subtotal drops) are in § 4.2.
 - Market value → USD: `manual/currency.py` fetches IMF exchange rates (annual
   average by year of `document_report_date`; falls back to the mean of the
   available monthly rates for that year). Currency codes are mapped to IMF area
-  codes via `data/input/currency_country_map.json` — **gitignored and missing**
-  on this machine (§ 4.3). Multipliers `x1` / `x1_000` / `x1_000_000` are
-  applied after conversion; an unknown multiplier string is a `KeyError`; a blank
-  one means `x1`.
-- **NBIM is not loaded from the workbook.** It has its own branch
-  (`_process_nbim_investments`) reading a CSV downloaded from nbim.no. The
-  rows in prod today (8,374, report date 2025-06-30) are the nbim.no **Equity**
-  list for H1 2025 and nothing else. Details and refresh steps in § 5.
+  codes via `data/input/currency_country_map.json`, which is committed (§ 4.3).
+  Multipliers `x1` / `x100` / `x1_000` / `x1_000_000` are applied together with
+  the conversion in one rounding step; an unrecognised multiplier string fails
+  the run; a blank one means `x1`.
+- **NBIM is not loaded from the workbook.** `_process_nbim_investments` reads
+  the Equity *total holdings by country* CSV from nbim.no. Prod holds the
+  2026-06-30 snapshot (7,077 rows). Details and refresh steps in § 5.
 - **There is no date filtering** on pension data. Whatever report date each tab
   carries is loaded as-is. Only the SEC side is quarter-pinned.
 - **There is no deduplication across sources.** The merge groups by `source`.
   NBIM is *not* a live overlap case (checked 2026-09-09 against the 2026-06-30
-  SEC quarter: zero SEC rows carry a Norges Bank investor name); the dead
-  `investor_abbreviation = "NBIM"` special case in `_process_sec_investments`
-  was removed 2026-11-10 (§ 5b). LACERA does not file a 13F either (§ 6a). PGGM and APG *do*, and
-  are handled on the SEC side only (§ 6a).
-- Two funds in prod have **no market values at all** (name + date only): AMF
-  (298 rows) and KPA (548 rows). That is the established norm for them, not a
-  defect; the new sheet is the same.
-- Known prod data-quality debts inherited from the 2025-12 load, relevant
-  because the new sheet has the same traits: AP2 is split across two
-  abbreviations (`AP2` 1,152 rows + `P2` 131 rows — two old tabs); PKA's and
-  AP7's `stock_percent_ownership` values are actually **portfolio weights**, not
-  ownership stakes (e.g. PKA / Apple = 0.53).
+  SEC quarter: zero SEC rows carry a Norges Bank investor name). LACERA does
+  not file a 13F either (§ 6a). PGGM and APG *do*, and are handled on the SEC
+  side only (§ 6a).
+- Three funds in prod have **no market values at all**: AMF (323 rows) and KPA
+  (552) by the funds' own disclosure practice, and AP4 (1,306) since the
+  November 2026 refresh, pending a re-scrape with values (§ 3.4).
+- Known traits of the current prod data: `stock_percent_ownership` is a real
+  ownership stake for AP2/AP3/AP4 and NBIM; PKA's column (a portfolio weight)
+  is not mapped and AP7's was deleted from the sheet, but **BPL's 1,148 values
+  are portfolio weights** left in place pending partner confirmation (§ 6a).
+  The old `P2` abbreviation split of AP2 was retired by the refresh.
 
 ## 2. The workbook (2026-09-09 copy)
 
@@ -103,7 +109,7 @@ on 2026-11-10 pending a re-scrape (§ 3.3).
 | `PME (checked)` | 1,363 | 2026-04-30 | Amount · EUR · (none → `x1`) | Country Name, Sector | clean |
 | `PMT (checked)` | 1,384 | 2026-03-31 | Amount · EUR · (none → `x1`) | — | clean; new to prod (decision 11) |
 | `RAILOV (checked)` | 1,054 | 2025-03-31 | Amount · EUR · (none → `x1`) | — | clean; new to prod (decision 11) |
-| `VERVOER (checked)` | 1,275 | 2025-12-31 | Amount · EUR · `x1_000` (added 2026-11-10) | — | 5 exact duplicate rows remain |
+| `VERVOER (checked)` | 1,275 | 2025-12-31 | Amount · EUR · `x1_000` (added 2026-11-10) | — | 5 rows identical on every loaded column remain |
 
 Not in the workbook: BPL, PFZW, ABP, Sampension (keep prod rows — § 6a),
 Detailhandel (excluded — § 6a), NBIM (nbim.no — § 5).
@@ -164,7 +170,8 @@ marked **→**.
    **→ Resolved 2026-11-10: tab deleted.** On inspection the market values had
    shifted too, not just the ISINs. The team will re-scrape; until then
    **Sampension keeps its prod rows** (1,181 rows, 2025-08-31) — it moves to
-   the "keep" list in § 6a and out of the DELETE.
+   the "keep" list in § 6a; because it is absent from the output file the
+   staging load (§ 6d) does not touch it.
 4. ~~**AP4 — market values were dropped.**~~ Prod AP4 rows carry SEK values
    (`x1_000_000`, $24.7 bn total); the new tab has only share counts and
    percentages. AP4's holdings report does publish values. Ask for a
@@ -206,8 +213,8 @@ marked **→**.
 6. ~~**Vervoer — multiplier missing; values are thousands of EUR.**~~ Nvidia
    435,481 vs prod 353,689 `x1_000`; whole fund ≈ €11 bn under `x1_000`, €11 m
    under `x1`. Ask for a `Security - Market Value - Multiplier` column set to
-   `x1_000`. Also 5 exact duplicate rows (e.g. NVIDIA Corp twice) — code will
-   drop exact duplicates, but the sheet should not have them.
+   `x1_000`. Also 5 duplicate rows (e.g. NVIDIA Corp twice) — code drops rows
+   identical on every loaded column, but the sheet should not have them.
    **→ Resolved 2026-11-10.** `Security - Market Value - Multiplier = x1_000`
    on all 1,275 rows. The 5 duplicate rows remain — code drops them.
 7. **LACERA** (a) `Security - Market Value - Currency Code` blank on 7,322 of
@@ -276,7 +283,7 @@ blocking:**
 
 ## 4. Code changes required (`manual/`) — implemented 2026-11-10
 
-**Status: implemented** on branch `issue-17-data-refresh` (2026-11-10).
+**Status: implemented** 2026-11-10, merged to `main` in PR #20.
 `_process_pension_funds` in `manual/main.py` was rewritten against the
 contract below; the metadata map is the module-level `PENSION_FUND_TABS`,
 the per-tab rules live in `_read_pension_fund_tab`, and the parsing helpers
@@ -284,7 +291,9 @@ are `_parse_number`, `_parse_report_date` and `_canonical_multiplier`. The
 dry run (§ 4.5) passes on the 2026-11-10 download — every USD total is within
 ±4 % of § 6c. Deviations from the text below, all deliberate:
 
-- **Exact-duplicate drop applies to every tab**, not just Vervoer, and the
+- **The duplicate-row drop applies to every tab**, not just Vervoer. A
+  duplicate is a row identical on every *loaded* column — columns the parser
+  ignores (e.g. AP7's `Stock - Exchange`) are not compared — and the
   2026-11-10 sheet has duplicates in five tabs: AMF 6, LACERA 9, PME 2,
   Rail & OV 1, Vervoer 5 (the § 2 table only knew about Vervoer's). Rows in
   per tab are therefore 338 / 9,695 / 1,361 / 1,053 / 1,270 before the
@@ -374,7 +383,8 @@ stays `PENSION FUND`; `investor_region_*` blank except LACERA.
    URL` → `Data Source URL`, AP4 `Issuer - Country Name` → `Issuer - Country
    Code`); add any missing canonical column as empty. Fail loudly on a tab
    name not in the metadata map (new fund = new decision, not silent NaNs).
-2. Drop exact duplicate rows per tab (Vervoer). Drop rows whose issuer name is
+2. Drop rows identical on every loaded column, per tab (columns the parser
+   ignores are not compared). Drop rows whose issuer name is
    blank *and* has no ISIN. Drop rows whose issuer is a bare country name
    (bpfBOUW subtotals) — maintain a small explicit list.
 3. Numbers: remove all whitespace, then handle `,` as thousands separator
@@ -456,11 +466,20 @@ generic. Check that `_process_pension_funds` alone returns every column
 ### 4.5 Dry run (mandatory before prod)
 
 Run against the downloaded `.xlsx` and check, per fund, against § 6c: rows in
-vs rows out (minus documented drops), USD total within ~15 % of the target, no
+vs rows out (minus documented drops), USD total close to the target (a miss of
+~15 % or more means a unit or currency problem, not market movement), no
 null `source`/`url`/`investor_name`, null-ISIN and null-USD counts as expected,
 one `investor_name` per source, `document_report_date` matching the tab.
-`python manual/validate_release.py data/output/shareholder_tracker_release_YYYYMMDD.csv --targets manual/validation_targets_2026-11.csv`
+`python manual/validate_release.py data/output/shareholder_tracker_release_YYYYMMDD.csv --targets manual/validation_targets_<YYYY-MM>.csv`
 prints these per source and flags the checks (exits non-zero on any WARN).
+
+Each refresh needs a fresh `manual/validation_targets_<YYYY-MM>.csv` built
+from the new per-fund totals (the § 6c method). Its columns are
+`group,source,expected_rows,expected_usd_bn,expected_currency,expected_report_date`,
+where `group` is `nbim` or `pension`. The validator checks rows and USD
+(default tolerance ±6 %, `--tolerance` to override), currency, report date and
+percent range, and warns when a fund in the file has no target or a targeted
+fund is missing from the file.
 
 **Dry run of 2026-11-10** (`pension_funds_2026-11-10.xlsx`, IMF rates fetched
 that day: SEK 0.10183, DKK 0.15102 (2025) / 0.15488 (2026 partial), EUR
@@ -661,17 +680,43 @@ loads so each verifies in isolation.
    matches step 3, no null `issuer_country_code`, and `stock_percent_ownership`
    is populated except on rows the file reports as `0%` (§ 5b item 2; 143 rows
    for 2026-06-30). A `WARNING` line naming unmapped countries means the map in
-   `_process_nbim_investments` needs those names before loading. `python manual/validate_release.py <that csv> --targets manual/validation_targets_2026-11.csv`
-   prints all of these per source.
+   `_process_nbim_investments` needs those names before loading. `python manual/validate_release.py <that csv> --targets manual/validation_targets_<YYYY-MM>.csv`
+   prints all of these per source. Build a fresh targets file for each
+   refresh (§ 4.5): the `nbim` row's `expected_rows` / `expected_usd_bn` come
+   from step 3 and its `expected_report_date` is `$NBIM_DATE`.
 
-6. **Load in one transaction** — replace the single source:
+6. **Load in one transaction via a staging table.** The DELETE is derived
+   from the `source` values in the file being loaded, so it can never miss a
+   source (which would duplicate rows) and never remove a source that is not
+   being replaced — for an `--nbim-only` file that is `NORGES BANK` and
+   nothing else. `investment` has an identity `id` and a stored generated
+   `document` column, so the staging table is built from the 37 loadable
+   columns only. Paste the block at the `postgres=#` prompt, started from the
+   repo root; it stops short of `COMMIT;` on purpose:
 
    ```sql
    BEGIN;
-   DELETE FROM investment WHERE source = 'NORGES BANK';
-   \copy investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
-   COMMIT;
+   CREATE TEMP TABLE staging ON COMMIT DROP AS
+     SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date
+     FROM investment WHERE false;
+   \copy staging FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
+   -- expect COPY <row count from step 5>
+   -- What is about to be replaced, and by what:
+   SELECT s.source, s.n AS new_rows, COALESCE(p.n, 0) AS prod_rows_now
+     FROM (SELECT source, COUNT(*) n FROM staging GROUP BY 1) s
+     LEFT JOIN (SELECT source, COUNT(*) n FROM investment GROUP BY 1) p USING (source)
+    ORDER BY 1;
+   -- expect exactly one row: NORGES BANK | <COPY count> | <count from step 4>
+   DELETE FROM investment WHERE source IN (SELECT DISTINCT source FROM staging);
+   -- expect DELETE <prod_rows_now>
+   INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date FROM staging;
+   -- expect INSERT 0 <new_rows>
+   -- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
    ```
+
+   Only type `COMMIT;` once the `DELETE` and `INSERT` counts match the
+   comparison table; otherwise `ROLLBACK;` (the temp table is dropped either
+   way).
 
 7. **Verify:**
 
@@ -711,9 +756,14 @@ fund by fund; the load steps refer back to this table.
 | Stichting Pensioenfonds ABP | `STICHTING PENSIOENFONDS ABP` | 2,019 | 2025-06-30 | no update in the sheet |
 | Sampension | `SAMPENSION ADMINISTRATIONSSELSKAB A/S` | 1,181 | 2025-08-31 | new tab was mis-scraped and deleted 2026-11-10; re-scrape pending (§ 3.3) |
 
-These four have no tab in the workbook. **Never include their source strings
-in the load's DELETE**, and confirm in the post-load verification that their
-counts are exactly unchanged. Their `last_accessed_date` stays 2025-12-18.
+These four have no tab in the workbook, so they never appear in the
+transform's output file, and the staging-table load in § 6d step 5 — whose
+DELETE is derived from the sources present in that file — leaves them
+untouched without any list to maintain. Sampension is kept only because it has
+no tab; when the re-scraped tab is added it will be replaced by the next load,
+as intended (its row stays in the § 4.1 map for that reason). Confirm in the
+post-load verification that the keep funds' counts are exactly unchanged.
+Their `last_accessed_date` stays 2025-12-18.
 
 **Parked, not partner-requested (decision 2026-11-10):** BPL's 1,148 populated
 `stock_percent_ownership` values look like portfolio weights (§ 3.5), which the
@@ -735,8 +785,10 @@ regardless.)
 
 AMF, AP2 (both `AP2` and `P2` abbreviation rows), AP3, AP4, AP7, bpfBOUW,
 Danica, KPA, PensionDanmark, PKA, PME, Vervoer. Their prod `source` strings are
-in § 4.1; the DELETE lists exactly those 12 strings. AP4 is replaced with rows
-that have **no market values** (§ 3.4) — expected and accepted.
+in § 4.1; the § 6d load replaces exactly the sources present in the output
+file, which on 2026-11-10 were these 12 plus the three new funds below. AP4 is
+replaced with rows that have **no market values** (§ 3.4) — expected and
+accepted.
 
 **New — first appearance in prod:**
 
@@ -784,8 +836,13 @@ Steps (can run any time, independent of the other loads):
       AND investor_name IN ('PGGM INVESTMENTS', 'APG ASSET MANAGEMENT N.V.',
                             'APG ASSET MANAGEMENT US INC.');
    -- expect UPDATE 613 on the 2026-06-30 quarter (59 + 493 + 61)
-   COMMIT;
+   -- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
+   ```
 
+   Type `COMMIT;` only if the `UPDATE` count is the expected one, then
+   confirm:
+
+   ```sql
    SELECT investor_name, investor_type, COUNT(*)
      FROM investment
     WHERE investor_name LIKE 'PGGM%' OR investor_name LIKE 'APG %'
@@ -802,16 +859,16 @@ Steps (can run any time, independent of the other loads):
    printf '%s\n' 'PGGM INVESTMENTS' 'APG ASSET MANAGEMENT N.V.' 'APG ASSET MANAGEMENT US INC.' >> data/input/sec_pension_funds.csv
    ```
 
-   Then check REFRESH.md § 2f's pension-label verification after the next SEC
-   load.
+   Then run REFRESH.md § 2f's pension-label check (the `investor_name IN
+   (...)` query listing the three names) after the next SEC load.
 3. The Downloads-page release only picks the new label up when the combined
    release is next regenerated with `manual/export_release.py`.
 
-### 6b. About-page text (implemented in branch `issue-17-data-refresh`; ships with the pipeline merge, after the loads)
+### 6b. About-page text (shipped in PR #20, after the loads)
 
 `web/app/about/page.tsx` has a bulleted list of data sources. The second
-bullet (previously "The shareholdings of 17 European pension funds …") has
-been replaced in branch `issue-17-data-refresh` (2026-11-10) with this text,
+bullet (previously "The shareholdings of 17 European pension funds …") was
+replaced (2026-11-10, merged in PR #20) with this text,
 supplied by the data team (2026-09-09), verbatim, with the LACERA sentence
 appended as the bullet's last sentence:
 
@@ -838,10 +895,10 @@ Notes:
   independent of this work; refresh it from prod if convenient:
   `SELECT COUNT(DISTINCT investor_name) FROM investment WHERE source LIKE 'U.S.%';`
 - This is a code change deployed via Vercel, unlike the data loads, which show
-  immediately. It is already in branch `issue-17-data-refresh` alongside the
-  pipeline code, so it ships in the same merge. Merge only after the NBIM
-  (§ 5c) and workbook (§ 6d) loads are live in prod, not before — otherwise
-  the page names funds that are not loaded yet.
+  immediately. It shipped in PR #20 alongside the pipeline code, merged only
+  after the NBIM (§ 5c) and workbook (§ 6d) loads were live in prod. Keep that
+  order for any future change to the list — otherwise the page names funds
+  that are not loaded yet.
 
 ### 6c. Dry-run and post-load targets
 
@@ -874,8 +931,9 @@ follow from the sheet's own currency and multiplier columns rather than from
 code overrides.
 
 Rows *out* will be lower where the merge collapses duplicate securities
-(LACERA holds the same ISIN in several accounts). The code also drops exact
-duplicate rows in every tab, so "rows in" is lower than the table for AMF
+(LACERA holds the same ISIN in several accounts). The code also drops rows
+identical on every loaded column in every tab (columns the parser ignores are
+not compared), so "rows in" is lower than the table for AMF
 (338), LACERA (9,695), PME (1,361) and Rail & OV (1,053) as well — see § 4.
 Measured results of the 2026-11-10 dry run are in § 4.5.
 
@@ -883,8 +941,8 @@ Measured results of the 2026-11-10 dry run are in § 4.5.
 
 1. **Download the sheet as `.xlsx`** into `data/input/` (§ 2 link).
 2. **Verify + back up** (REFRESH.md § 3): run the `GROUP BY source` breakdown,
-   confirm the 17 current strings and counts, create and count a dated backup
-   table.
+   confirm the current source strings and counts (21 sources after the
+   November 2026 refresh), create and count a dated backup table.
 3. **Transform:**
 
    ```bash
@@ -893,35 +951,77 @@ Measured results of the 2026-11-10 dry run are in § 4.5.
 
    → `data/output/shareholder_tracker_release_YYYYMMDD.csv` (workbook rows
    only).
-4. **Validate locally against § 6c** before touching prod. Also: exactly one
-   `investor_name` per `source`; no `P2` abbreviation; no rows with a null
-   `url`; per-tab counts of blanked ISINs match § 3 expectations.
-5. **Load in one transaction.** The DELETE lists the 12 "replace" sources from
-   § 6a (PMT/Rail & OV/LACERA have no prod rows to delete). It must **not**
-   list `NORGES BANK` or the four "keep" funds:
+4. **Validate locally against § 6c** before touching prod. Build a fresh
+   `manual/validation_targets_<YYYY-MM>.csv` from the new per-fund totals
+   (§ 6c method; columns and validator checks per § 4.5) and run
+   `python manual/validate_release.py <csv> --targets <that file>`. Also:
+   exactly one `investor_name` per `source`; no `P2` abbreviation; no rows
+   with a null `url`; per-tab counts of blanked ISINs match § 3 expectations.
+5. **Load in one transaction via a staging table.** The DELETE is derived
+   from the `source` values in the file being loaded, so it can never miss a
+   source (which would duplicate rows) and never remove a source that is not
+   being replaced. The "keep" funds (BPL, PFZW, ABP, Sampension) are safe
+   because they are not in the output file — until Sampension's tab returns,
+   at which point it is replaced automatically, which is the desired
+   behaviour. `NORGES BANK` and the SEC source are likewise absent from a
+   `--pension-only` file. `investment` has an identity `id` and a stored
+   generated `document` column, so the staging table is built from the 37
+   loadable columns only. Paste the block at the `postgres=#` prompt, started
+   from the repo root; it stops short of `COMMIT;` on purpose:
 
    ```sql
    BEGIN;
-   DELETE FROM investment WHERE source IN (
-     'AMF PENSIONSFÖRSÄKRING AB', 'ANDRA AP-FONDEN', 'TREDJE AP-FONDEN',
-     'FJÄRDE AP-FONDEN', 'SJUNDE AP-FONDEN', 'BOUWNIJVERHEID',
-     'DANICA PENSION LIVSFORSIKRINGS AB', 'KPA PENSIONSFORSAKRING',
-     'PENSIONDANMARK PENSIONSFORSIKRING A/S', 'PENSIONSKASSERNES ADMINISTRATION A/S',
-     'PENSIOENFONDS VAN DE METALEKTRO', 'PENSIOENFONDS VERVOER');
-   -- expect DELETE 18,674 = 40,348 total − 8,374 NBIM − 13,300 kept (BPL 4,672 + PFZW 5,428 + ABP 2,019 + Sampension 1,181)
-   \copy investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
-   COMMIT;
+   CREATE TEMP TABLE staging ON COMMIT DROP AS
+     SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date
+     FROM investment WHERE false;
+   \copy staging FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
+   -- expect COPY <row count from the validator>
+   -- What is about to be replaced, and by what:
+   SELECT s.source, s.n AS new_rows, COALESCE(p.n, 0) AS prod_rows_now
+     FROM (SELECT source, COUNT(*) n FROM staging GROUP BY 1) s
+     LEFT JOIN (SELECT source, COUNT(*) n FROM investment GROUP BY 1) p USING (source)
+    ORDER BY 1;
+   -- expect one row per workbook tab; prod_rows_now = 0 only for a fund new to prod.
+   -- NORGES BANK, the SEC source and the "keep" funds must NOT appear.
+   DELETE FROM investment WHERE source IN (SELECT DISTINCT source FROM staging);
+   -- expect DELETE = sum of prod_rows_now
+   INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date FROM staging;
+   -- expect INSERT 0 <n> = sum of new_rows = COPY count
+   -- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
    ```
 
+   Only type `COMMIT;` once the `DELETE` and `INSERT` counts match the
+   comparison table; otherwise `ROLLBACK;` (the temp table is dropped either
+   way).
+
+   **Single-source reload** (e.g. the re-scraped AP4 or Sampension tab,
+   § 3.3 / § 3.4): run `--pension-only` as usual — the output file contains
+   every tab — validate it, then run the `BEGIN;` / `CREATE TEMP TABLE` /
+   `\copy` / comparison lines from the block above unchanged, and replace
+   only that fund:
+
+   ```sql
+   DELETE FROM investment WHERE source = '<fund>';
+   -- expect DELETE = that fund's prod_rows_now
+   INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date FROM staging WHERE source = '<fund>';
+   -- expect INSERT 0 <that fund's new_rows>
+   -- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
+   ```
+
+   The full-file `DELETE … WHERE source IN (SELECT DISTINCT source FROM
+   staging)` must **not** be used for a single fund — it would replace every
+   fund in the file.
 6. **Verify**: rerun the `GROUP BY source` breakdown — SEC count unchanged;
-   `NORGES BANK` unchanged; the four "keep" funds unchanged (4,672 / 5,428 /
-   2,019 / 1,181); the 12 replaced sources present with § 6c counts; the new
-   sources present; `FJÄRDE AP-FONDEN` has null USD on every row (expected).
-   The website reflects the change immediately.
+   `NORGES BANK` unchanged; the "keep" funds unchanged (BPL 4,672 / PFZW 5,428
+   / ABP 2,019 / Sampension 1,181 as of November 2026); every source in the
+   step 5 comparison table now shows its `new_rows` count and nothing else
+   moved; one `investor_name` per source; a fund loaded without values (AP4
+   today) has null USD on every row. The website reflects the change
+   immediately.
 7. **Regenerate the combined release** for the Downloads page from prod with
    `python manual/export_release.py` (REFRESH.md § 2g).
-8. **Merge the branch** — the About-page text (§ 6b) is already in
-   `issue-17-data-refresh`; merge after the loads, not before.
+8. **Ship any About-page change after the loads, not before** (§ 6b) — the
+   page names funds that must already be loaded.
 
 ## 7. Known caveats
 
@@ -951,7 +1051,13 @@ Measured results of the 2026-11-10 dry run are in § 4.5.
 - **AP4 has no market values** after this refresh (prod had $24.7 bn). The
   data team accepted this pending a re-scrape; Sampension is likewise frozen
   on 2025-08-31 rows. When either re-scraped tab arrives, re-run § 6c for
-  that fund only and reload just that source.
+  that fund, then use the single-source reload in § 6d step 5 — not the
+  full-file DELETE.
+- **USD rounding in the merge.** USD is rounded to whole dollars per sheet
+  row *before* the merge sums rows of the same security, so an aggregated USD
+  value can differ from the rounded sum of its sheet rows by up to ±0.5 per
+  row (e.g. LACERA / Intuitive Surgical: 43,970,758 vs 43,970,759.14).
+  Accepted as-is 2026-11-16.
 - **Unit conventions are per fund and hand-verified** (§ 4.1). Any new tab or
   changed multiplier must be checked against fund size before loading; § 6c
   is the reference.
@@ -961,15 +1067,19 @@ Measured results of the 2026-11-10 dry run are in § 4.5.
 
 ## 8. Prod run sheet — November 2026 refresh
 
+**Executed record of the 2026-11-10 refresh, not a template.** The counts and
+file names below are specific to that run. For the next refresh follow § 5c
+and § 6d, which use the staging-table load.
+
 Everything in §§ 5–6 collapsed into one ordered checklist, with the numbers
-measured on the 2026-11-10 dry runs. Work top to bottom in one sitting if
-possible; each numbered block is its own transaction and can be re-run or
-rolled back on its own. Nothing here needs a deploy until block 7.
+measured on the 2026-11-10 dry runs. It was worked top to bottom in one
+sitting; each numbered block was its own transaction. Nothing here needed a
+deploy until block 7.
 
 ### 8.0 Pre-flight (10 min)
 
 ```bash
-cd ~/repo/idi-shareholder-tracker && git checkout issue-17-data-refresh && git pull
+git checkout main && git pull
 gcloud auth login && gcloud auth application-default login
 gcloud config set project shareholder-tracker
 ```
@@ -990,13 +1100,14 @@ psql -c "SELECT 1;"
 ```
 
 Then open an interactive session — **every SQL block in §§ 8.1–8.5 is pasted
-at the `postgres=#` prompt**, and the `\copy` lines are psql meta-commands
-that only work there (not via `psql -c`). Start it from the repo root, because
+at the `postgres=#` prompt**. The `\copy` lines are psql meta-commands: mixing
+SQL statements and `\copy` in one `psql -c` string does not work; run blocks
+interactively or one `\copy` per `-c`. Start psql from the repo root, because
 `\copy` reads file paths relative to psql's working directory and the paths
 below are written as `data/output/...`:
 
 ```bash
-cd ~/repo/idi-shareholder-tracker && psql
+psql    # from the repo root
 ```
 
 The `python main.py` / validator / `\copy`-export shell steps in §§ 8.2–8.4
@@ -1047,8 +1158,10 @@ UPDATE investment
    AND investor_name IN ('PGGM INVESTMENTS', 'APG ASSET MANAGEMENT N.V.',
                          'APG ASSET MANAGEMENT US INC.');
 -- expect UPDATE 613 (59 + 493 + 61) on the 2026-06-30 quarter
-COMMIT;
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
 ```
+
+Type `COMMIT;` only if the `UPDATE` count matches.
 
 (The BPL `stock_percent_ownership` null that earlier drafts had here is
 **deliberately omitted** — not partner-requested; see § 6a.)
@@ -1067,16 +1180,22 @@ grep -c . data/input/sec_pension_funds.csv   # 31 = header + 30 names (27 before
 
 ### 8.3 NBIM (15 min)
 
-**Schema fix first (one-time).** `stock_percent_ownership` and
-`stock_percent_voting_power` are `numeric(6,5)`, which caps at 9.99999 %.
-Norges Bank owns 23.45 % of Shaftesbury Capital and 12.21 % of Vonovia, so the
-COPY fails with `numeric field overflow` at line 5525. Widen both columns
-before loading. Nothing in prod depends on these columns (no views), but the
-ALTER rewrites the 2.1 GB table under an exclusive lock — expect 1–3 minutes
-during which site queries wait. If a load transaction is open and aborted
-(`postgres=!>` prompt), `ROLLBACK;` first.
+**Schema fix first (one-time; applied to prod 2026-11-10).**
+`stock_percent_ownership` and `stock_percent_voting_power` were `numeric(6,5)`,
+which caps at 9.99999 %. Norges Bank owns 23.45 % of Shaftesbury Capital and
+12.21 % of Vonovia, so the COPY failed with `numeric field overflow` at line
+5525 until both columns were widened. Raising numeric precision at the same
+scale does not rewrite the table on modern Postgres; the risk is that the
+`ALTER TABLE` takes an ACCESS EXCLUSIVE lock and queues behind any
+long-running site query (with every later site query queued behind *it*), so
+set `lock_timeout` first and simply retry if it times out. The change is
+effectively forward-only once rows ≥ 10 % exist — narrowing back would fail on
+them. The DDL is committed at `manual/sql/widen_percent_columns.sql`. If a
+load transaction is open and aborted (`postgres=!>` prompt), `ROLLBACK;`
+first.
 
 ```sql
+SET lock_timeout = '5s';
 ALTER TABLE investment
   ALTER COLUMN stock_percent_ownership TYPE numeric(8,5),
   ALTER COLUMN stock_percent_voting_power TYPE numeric(8,5);
@@ -1093,7 +1212,9 @@ mv data/output/shareholder_tracker_release_$(date -u +%Y%m%d).csv data/output/nb
 python manual/validate_release.py data/output/nbim_${NBIM_DATE}.csv --targets manual/validation_targets_2026-11.csv
 ```
 
-Validator must print **7,077 rows, 1,660.9 bn, PASS, exit 0**. Then:
+Validator must print **7,077 rows, 1,660.9 bn, PASS, exit 0**. Then — this is
+what was run on 2026-11-10; the hard-coded DELETE is superseded by the staging
+pattern in § 5c step 6 / § 6d step 5, which derives it from the file:
 
 ```sql
 BEGIN;
@@ -1101,7 +1222,12 @@ DELETE FROM investment WHERE source = 'NORGES BANK';
 -- expect DELETE 8374
 \copy investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) FROM 'data/output/nbim_2026-06-30.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
 -- expect COPY 7077
-COMMIT;
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
+```
+
+Type `COMMIT;` only if both counts match, then:
+
+```sql
 SELECT COUNT(*), MIN(document_report_date), ROUND(SUM(security_market_value_amount_usd)/1e9,1) AS usd_bn,
        COUNT(*) FILTER (WHERE stock_percent_ownership IS NOT NULL) AS with_ownership
   FROM investment WHERE source = 'NORGES BANK';
@@ -1119,7 +1245,9 @@ python manual/validate_release.py data/output/pension_2026-11-10.csv --targets m
 Validator must print **27,114 rows, 15 sources, every USD fund PASS, exit 0**
 (AMF/AP4/KPA show `n/a` — no values by design). Per-tab log lines should
 report the drops in § 4: AMF 6 dups, bpfBOUW 3 subtotals, LACERA 9 dups + 10
-blank issuers + 103 ISINs blanked, PME 2, Rail & OV 1, Vervoer 5. Then:
+blank issuers + 103 ISINs blanked, PME 2, Rail & OV 1, Vervoer 5. Then — this
+is what was run on 2026-11-10; the hard-coded 12-source DELETE is superseded by
+the staging pattern in § 6d step 5, which derives the list from the file:
 
 ```sql
 BEGIN;
@@ -1132,8 +1260,10 @@ DELETE FROM investment WHERE source IN (
 -- expect DELETE 18674
 \copy investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) FROM 'data/output/pension_2026-11-10.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
 -- expect COPY 27114
-COMMIT;
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
 ```
+
+Type `COMMIT;` only if both counts match.
 
 ### 8.5 Final verification (5 min)
 
@@ -1188,10 +1318,9 @@ re-scrapes.
 
 ### 8.7 About page (deploy)
 
-Apply § 6b to `web/app/about/page.tsx` (beads issue
-`idi-shareholder-tracker-6gi`), open/merge the PR; Vercel deploys on merge to
-`main`. Do this only after § 8.5 passes — the text names funds that exist only
-after the loads.
+The § 6b text for `web/app/about/page.tsx` was applied in PR #20; Vercel
+deploys on merge to `main`. It was merged only after § 8.5 passed — the text
+names funds that exist only after the loads.
 
 ### 8.8 Rollback (per block)
 
@@ -1203,8 +1332,11 @@ DELETE FROM investment WHERE source IN ('<source>', ...);
 INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date)
 SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date
   FROM investment_backup_20261110 WHERE source IN ('<source>', ...);
-COMMIT;
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
 ```
+
+Type `COMMIT;` only when the `DELETE` count equals the current count of those
+sources and the `INSERT` count equals their count in the backup table.
 
 For § 8.2, the inverse is `UPDATE … SET investor_type = 'INSTITUTIONAL
 INVESTOR'` for the three names. Drop the backup table once the release has

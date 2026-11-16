@@ -467,9 +467,12 @@ def _parse_number(value: object) -> float:
     """Parses a sheet cell that should hold a number.
 
     Handles whitespace used as a digit grouping character (`1 146 640`),
-    `,` as a thousands separator (`1,146,640`), `,` as a decimal mark when
-    there is no `.` and at most two digits follow it (`0,04`), and a
-    trailing `%`. Anything else that is not numeric becomes NaN.
+    `,` as a thousands separator (`1,146,640`), European formatting with
+    `.` as the grouping character and `,` as the decimal mark
+    (`6.111.849,14`), `,` as a decimal mark when there is no `.` and at most
+    two digits follow it (`0,04`), and a trailing `%`. In a percentage cell a
+    `,` is always the decimal mark (`0,125 %` is 0.125, never 125). Anything
+    else that is not numeric becomes NaN; callers count and log those.
 
     Args:
         value: The raw cell value.
@@ -481,14 +484,25 @@ def _parse_number(value: object) -> float:
         return np.nan
     if isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
-    text = re.sub(r"\s+", "", str(value)).rstrip("%")
-    if "," in text and "." not in text:
+    text = re.sub(r"\s+", "", str(value))
+    is_percent = text.endswith("%")
+    text = text.rstrip("%")
+    if is_percent:
+        # Percentages never carry thousands separators: a lone `,` is the
+        # decimal mark; with a `.` present the `,` can only be noise
+        text = text.replace(",", ".") if "." not in text else text.replace(",", "")
+    elif "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            # European: `.` groups thousands, `,` is the decimal mark
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            # US: `,` groups thousands, `.` is the decimal mark
+            text = text.replace(",", "")
+    elif "," in text:
         if re.fullmatch(r"-?\d+,\d{1,2}", text):
             text = text.replace(",", ".")
         else:
             text = text.replace(",", "")
-    else:
-        text = text.replace(",", "")
     try:
         return float(text)
     except ValueError:
@@ -498,8 +512,10 @@ def _parse_number(value: object) -> float:
 def _parse_report_date(value: object) -> str:
     """Parses a sheet report date into an ISO `YYYY-MM-DD` string.
 
-    Accepts real dates/timestamps and ISO strings; falls back to
-    day-first parsing for strings such as `31-12-2025` (Danica).
+    Accepts real dates/timestamps and ISO strings (with or without a time
+    part). Strings that start with a four-digit year must be valid ISO dates;
+    anything else falls back to day-first parsing (`31-12-2025`, Danica), so
+    a month/day swap can never happen silently.
 
     Args:
         value: The raw cell value.
@@ -517,8 +533,9 @@ def _parse_report_date(value: object) -> str:
     text = str(value).strip()
     if not text:
         return ""
-    parsed = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
-    if pd.isna(parsed):
+    if re.match(r"^\d{4}-", text):
+        parsed = pd.to_datetime(text, format="ISO8601", errors="coerce")
+    else:
         parsed = pd.to_datetime(text, dayfirst=True, errors="coerce")
     if pd.isna(parsed):
         raise ValueError(f"Cannot parse report date {value!r}.")
@@ -560,7 +577,7 @@ def _read_pension_fund_tab(
     """Reads and cleans one fund tab of the pension fund workbook.
 
     Applies the per-tab rules of PENSION_FUND_REFRESH.md § 4.2: header
-    normalisation, row drops (exact duplicates, blank issuers with no
+    normalisation, row drops (duplicates, blank issuers with no
     ISIN, country subtotal lines), number/date/ISIN/multiplier/currency
     parsing and the security type rules. Drop and ISIN-blanking counts are
     logged per tab.
@@ -588,7 +605,8 @@ def _read_pension_fund_tab(
             df[col] = np.nan
     df = df[list(PENSION_FUND_COLUMNS)].rename(columns=PENSION_FUND_COLUMNS)
 
-    # Drop exact duplicate rows
+    # Drop rows that are identical on every loaded column (columns the
+    # parser ignores are not compared)
     n_dupes = int(df.duplicated().sum())
     df = df.drop_duplicates()
 
@@ -627,18 +645,44 @@ def _read_pension_fund_tab(
     n_subtotal = int(subtotal.sum())
     df = df[~subtotal]
 
-    # Numbers
-    df["security_market_value_amount"] = df[
+    # Numbers. Cells that are non-blank but do not parse become NaN; count
+    # them so a formatting change in the sheet cannot pass silently.
+    unparsed: dict[str, int] = {}
+
+    def parse_column(col: str) -> pd.Series:
+        raw = df[col]
+        parsed = raw.apply(_parse_number)
+        non_blank = raw.notna() & (raw.astype(str).str.strip() != "")
+        n_bad = int((non_blank & parsed.isna()).sum())
+        if n_bad:
+            unparsed[col] = n_bad
+        return parsed
+
+    df["security_market_value_amount"] = parse_column(
         "security_market_value_amount"
-    ].apply(_parse_number)
-    df["stock_number_of_shares"] = (
-        df["stock_number_of_shares"].apply(_parse_number).astype("Int64")
     )
+    df["stock_number_of_shares"] = parse_column(
+        "stock_number_of_shares"
+    ).astype("Int64")
     for col in ("stock_percent_ownership", "stock_percent_voting_power"):
         if meta.get("map_percent_ownership"):
-            df[col] = df[col].apply(_parse_number)
+            df[col] = parse_column(col)
+            out_of_range = df[col].notna() & ~df[col].between(0, 100)
+            if out_of_range.any():
+                raise ValueError(
+                    f"Tab {tab!r}: {int(out_of_range.sum())} {col} values "
+                    f"outside 0-100 (e.g. {df.loc[out_of_range, col].iloc[0]}); "
+                    "check the sheet's percent formatting."
+                )
         else:
             df[col] = np.nan
+    if unparsed:
+        logger.warning(
+            "Tab %r: non-blank cells that did not parse as numbers (now "
+            "null): %s.",
+            tab,
+            ", ".join(f"{col}={n}" for col, n in unparsed.items()),
+        )
 
     # Dates
     df["document_report_date"] = df["document_report_date"].apply(
@@ -689,7 +733,7 @@ def _read_pension_fund_tab(
         )
 
     logger.info(
-        "Tab %r: %s rows in, %s out (dropped %s exact duplicates, %s blank "
+        "Tab %r: %s rows in, %s out (dropped %s duplicate rows (identical on every loaded column), %s blank "
         "issuers without ISIN, %s country subtotals); %s malformed ISINs "
         "blanked.",
         tab,

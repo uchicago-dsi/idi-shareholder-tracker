@@ -130,8 +130,11 @@ CREATE TABLE investment_backup_YYYYMMDD AS SELECT * FROM investment;
 SELECT COUNT(*) FROM investment_backup_YYYYMMDD;
 ```
 
-Reference point (2026-09-01): 2,205,640 total rows — 2,165,292 SEC +
-40,348 across 17 pension/NBIM sources (report date 2025-06-30).
+Reference point (2026-11-10, after the November 2026 refresh): 1,980,171 total
+rows — 1,932,680 SEC + 47,491 across 20 pension/NBIM sources (21 sources in
+all; per-source counts in PENSION_FUND_REFRESH.md § 8.5). Earlier reference
+(2026-09-01): 2,205,640 — 2,165,292 SEC + 40,348 across 17 pension/NBIM
+sources.
 
 ---
 
@@ -241,17 +244,42 @@ reason to do that for a routine refresh.
 
 ### 2e. Load, scoped by source
 
-Inside one transaction so a failed load rolls back cleanly:
+Inside one transaction so a failed load rolls back cleanly, through a staging
+table: the DELETE is derived from the `source` values in the file being
+loaded, so it can never miss a source (which would duplicate rows) and never
+remove a source that is not being replaced. `investment` has an identity `id`
+and a stored generated `document` column, so the staging table is built from
+the 37 loadable columns only. Paste at the `postgres=#` prompt, started from
+the repo root (`\copy` paths are relative to it); the block stops short of
+`COMMIT;` on purpose:
 
 ```sql
 BEGIN;
-DELETE FROM investment WHERE source = 'U.S. SECURITIES AND EXCHANGE COMMISSION (SEC)';
-\copy investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
-COMMIT;
+CREATE TEMP TABLE staging ON COMMIT DROP AS
+  SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date
+  FROM investment WHERE false;
+\copy staging FROM 'data/output/shareholder_tracker_release_YYYYMMDD.csv' WITH (FORMAT csv, HEADER true, DELIMITER '|', NULL 'NULL');
+-- What is about to be replaced, and by what:
+SELECT s.source, s.n AS new_rows, COALESCE(p.n, 0) AS prod_rows_now
+  FROM (SELECT source, COUNT(*) n FROM staging GROUP BY 1) s
+  LEFT JOIN (SELECT source, COUNT(*) n FROM investment GROUP BY 1) p USING (source)
+ ORDER BY 1;
+-- expect exactly one row for a --sec-only file: the SEC source, new_rows = COPY count,
+-- prod_rows_now = the Step 0 SEC count
+DELETE FROM investment WHERE source IN (SELECT DISTINCT source FROM staging);
+-- expect DELETE <prod_rows_now>
+INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date FROM staging;
+-- expect INSERT 0 <new_rows>
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
 ```
 
-Pension/NBIM rows are untouched — they carry different `source` values and are
-never aggregated together with SEC rows (`source` is a group-by key in the merge).
+Type `COMMIT;` only once the `DELETE` and `INSERT` counts match the comparison
+table; otherwise `ROLLBACK;` (the temp table is dropped either way).
+
+Pension/NBIM rows are untouched — they carry different `source` values, so they
+are never in a `--sec-only` file and therefore never in the DELETE; they are
+never aggregated together with SEC rows either (`source` is a group-by key in
+the merge).
 
 ### 2f. Verify
 
@@ -260,8 +288,18 @@ SELECT source, COUNT(*) AS rows FROM investment GROUP BY source ORDER BY rows DE
 ```
 
 Pension counts must equal Step 0 exactly; SEC count should look plausible for
-the quarter. Spot-check the website immediately — it reads this table live, so
-new data (or a mistake) is user-visible the moment `COMMIT` succeeds.
+the quarter.
+
+```sql
+SELECT investor_name, investor_type, COUNT(*) FROM investment
+ WHERE source = 'U.S. SECURITIES AND EXCHANGE COMMISSION (SEC)'
+   AND investor_name IN ('PGGM INVESTMENTS','APG ASSET MANAGEMENT N.V.','APG ASSET MANAGEMENT US INC.')
+ GROUP BY 1, 2;
+-- all three must show PENSION FUND; if not, data/input/sec_pension_funds.csv was stale when main.py ran
+```
+
+Spot-check the website immediately — it reads this table live, so new data (or
+a mistake) is user-visible the moment `COMMIT` succeeds.
 
 **Rollback:** restore from the Step 0 backup. Name the columns explicitly — the
 same 37 as the `\copy` above. `SELECT *` would also supply the generated `id`
@@ -272,9 +310,10 @@ shorter form fails outright:
 BEGIN;
 DELETE FROM investment;
 INSERT INTO investment (source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date) SELECT source, document_report_date, document_filing_date, investor_type, investor_cik, investor_name, investor_abbreviation, investor_country_name, investor_country_code, investor_region_name, investor_region_code, issuer_name, issuer_country_name, issuer_country_code, issuer_sector, security_type, security_vintage_year, security_principal_amount_currency_code, security_principal_amount, security_market_value_currency_code, security_market_value_amount, security_market_value_multiplier, security_market_value_conversion_rate, security_market_value_amount_usd, security_isin, security_cusip, security_figi, stock_ticker, stock_number_of_shares, stock_percent_ownership, stock_percent_voting_power, stock_voting_auth_sole, stock_voting_auth_shared, stock_voting_auth_none, url, text, last_accessed_date FROM investment_backup_YYYYMMDD;
-COMMIT;
+-- check the counts above against the expected values, then type COMMIT; or ROLLBACK;
 ```
 
+Type `COMMIT;` only when the `INSERT` count equals the backup table's count.
 Add the same `WHERE source = '…'` to both statements to roll back one source
 only. Drop old backup tables once confident.
 
@@ -296,7 +335,8 @@ admin for access. Objects are laid out one dated prefix per release:
 ```
 
 1. **Build the release from prod, not from `main.py`.** A `--sec-only` run has
-   no pension rows, and a full run needs pension inputs that no longer exist.
+   no pension rows, and prod is the only place that has every source at once,
+   so build the release from prod.
    The `investment` table is exactly what the site serves, so export it
    (proxy running and `PG*` variables set, per §2):
 
