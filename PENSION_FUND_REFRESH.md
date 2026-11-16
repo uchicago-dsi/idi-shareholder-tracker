@@ -1053,11 +1053,15 @@ Measured results of the 2026-11-10 dry run are in § 4.5.
   on 2025-08-31 rows. When either re-scraped tab arrives, re-run § 6c for
   that fund, then use the single-source reload in § 6d step 5 — not the
   full-file DELETE.
-- **USD rounding in the merge.** USD is rounded to whole dollars per sheet
-  row *before* the merge sums rows of the same security, so an aggregated USD
-  value can differ from the rounded sum of its sheet rows by up to ±0.5 per
-  row (e.g. LACERA / Intuitive Surgical: 43,970,758 vs 43,970,759.14).
-  Accepted as-is 2026-11-16.
+- **USD rounding in the merge.** Until 2026-11-16 the pipeline rounded USD
+  to whole dollars per sheet row *before* the merge summed rows of the same
+  security, so an aggregated value could differ from the rounded sum of its
+  sheet rows by up to ±0.5 per row (LACERA / Intuitive Surgical:
+  43,970,758 vs 43,970,759.14). The code now rounds once *after* the sum
+  (`_merge_datasets`). **Prod still holds the per-row-rounded values** from
+  the 2026-11-10 load; the fix reaches prod with the next workbook reload
+  (764 LACERA rows move by ≤ $2). The Downloads release will match the site
+  again once it is re-exported after that reload.
 - **Unit conventions are per fund and hand-verified** (§ 4.1). Any new tab or
   changed multiplier must be checked against fund size before loading; § 6c
   is the reference.

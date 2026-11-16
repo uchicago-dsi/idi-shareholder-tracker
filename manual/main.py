@@ -987,17 +987,16 @@ def _process_pension_funds(
             ),
         )
 
-    # Calculate market value in USD
+    # Calculate market value in USD. Kept at full precision here: the merge
+    # sums rows of the same security (e.g., LACERA holds one stock in several
+    # accounts) and rounds the total once, so the USD value equals the rounded
+    # sum of the sheet rows rather than the sum of individually rounded rows.
     pension_funds_df["security_market_value_amount_usd"] = (
-        (
-            pension_funds_df["security_market_value_amount"]
-            * pension_funds_df["security_market_value_multiplier"].map(
-                MULTIPLIER_FACTORS
-            )
-            * pension_funds_df["security_market_value_conversion_rate"]
+        pension_funds_df["security_market_value_amount"]
+        * pension_funds_df["security_market_value_multiplier"].map(
+            MULTIPLIER_FACTORS
         )
-        .round()
-        .astype("Int64")
+        * pension_funds_df["security_market_value_conversion_rate"]
     )
 
     # Finalize columns
@@ -1424,6 +1423,12 @@ def _merge_datasets(
         )
         .reset_index()
     )
+
+    # Round USD to whole dollars once, after summing rows of the same
+    # security, so aggregated values match the rounded sum of their inputs
+    final_df["security_market_value_amount_usd"] = final_df[
+        "security_market_value_amount_usd"
+    ].round()
 
     # Create text column
     def safe_get(row: pd.Series, col: str) -> str:
