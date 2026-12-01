@@ -3,7 +3,8 @@
 The website serves the `investment` table, which holds the SEC rows and the
 pension/NBIM rows side by side. Exporting that table is the only way to
 produce a complete Downloads-page release: `main.py --sec-only` has no pension
-rows, and a full `main.py` run needs pension input files that no longer exist.
+rows, and prod is the only place that has every source at once, so build the
+release from prod.
 
 Requires the Cloud SQL proxy on 127.0.0.1:5432 and the `PG*` environment
 variables described in REFRESH.md (psql performs the export; DuckDB builds the
